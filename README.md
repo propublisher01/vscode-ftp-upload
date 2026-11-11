@@ -33,10 +33,10 @@ The password is **never** stored in this file. On first connection, the extensio
 
 ## Conflict detection (file changed in the meantime)
 
-The extension compares local and remote modification dates before overwriting anything, with automatic correction for clock skew between your machine and the server (measured on every upload from the date the server reports for the file just sent — no need for both clocks to be in sync).
+Before overwriting a file on the server, the extension checks whether the server copy changed since it was last synced. After every upload or download it remembers the date the server reports for that file. A different date later means something else wrote it (e.g. a teammate uploaded from their machine). For files with no remembered date yet, it compares the server date with your local file's date from before the save, with automatic correction for clock skew between your machine and the server. If the dates suggest a change, it then checks whether the server still holds exactly the version you started from: if so, nobody touched it and there is no alert.
 
-- **On upload (auto-save)**: if the remote file was modified after your local file (e.g. a teammate uploaded from their machine), the automatic upload is **silently skipped** with an "Upload anyway" notification — no interruptive blocking while typing.
-- **On manual upload** (`FTP: Upload to Server`): conflicting files are skipped, with a summary listed at the end.
+- **On upload (auto-save)**: the automatic upload is **skipped** with an "Upload anyway" notification — no interruptive blocking while typing.
+- **On manual upload** (`FTP: Upload to Server`): everything else is uploaded, then a dialog lists the files that changed on the server and offers to **upload them anyway**.
 - **On download**: if your local copy is newer than the remote version, the confirmation message says so explicitly.
 
 Configurable in `ftp-sync.json`:

@@ -3,7 +3,7 @@ import * as path from "path";
 import * as fs from "fs";
 import { loadConfig, resetPassword, getPassword, saveConfig, configFilePath, FtpSyncConfig } from "./config";
 import { RemoteFilesProvider, RemoteItem } from "./remoteTree";
-import { FtpManager, OperationCancelledError } from "./ftpManager";
+import { FtpManager, OperationCancelledError, UploadConflict } from "./ftpManager";
 import { confirmSafeToUpload } from "./deploySafe";
 
 // One FtpManager instance per workspace folder — useful when several
@@ -41,6 +41,45 @@ function getManager(
   }
 
   return manager;
+}
+
+// Modal confirmation after a manual upload skipped files that changed on
+// the server. Returns true if the user chose to overwrite them anyway.
+async function confirmOverwriteConflicts(
+  conflicts: UploadConflict[]
+): Promise<boolean> {
+  const uploadAnyway = vscode.l10n.t("Upload anyway");
+  const when = (c: UploadConflict) => c.remoteDate?.toLocaleString() ?? "?";
+
+  let message: string;
+  let detail: string | undefined;
+  if (conflicts.length === 1) {
+    message = vscode.l10n.t(
+      "FTP: \"{0}\" was modified on the server ({1}) since it was last synced, so it was not uploaded. Overwrite the server version anyway?",
+      conflicts[0].relativePath,
+      when(conflicts[0])
+    );
+  } else {
+    message = vscode.l10n.t(
+      "FTP: {0} files were modified on the server since they were last synced, so they were not uploaded. Overwrite the server versions anyway?",
+      conflicts.length
+    );
+    const MAX_LINES = 10;
+    const lines = conflicts
+      .slice(0, MAX_LINES)
+      .map((c) => vscode.l10n.t("{0} (server: {1})", c.relativePath, when(c)));
+    if (conflicts.length > MAX_LINES) {
+      lines.push(vscode.l10n.t("+{0} more", conflicts.length - MAX_LINES));
+    }
+    detail = lines.join("\n");
+  }
+
+  const choice = await vscode.window.showWarningMessage(
+    message,
+    { modal: true, detail },
+    uploadAnyway
+  );
+  return choice === uploadAnyway;
 }
 
 // Asks the user which folder(s) to target when the workspace has several
@@ -508,7 +547,7 @@ export function activate(context: vscode.ExtensionContext) {
         }
         if (byFolder.size === 0) return;
 
-        const conflicts: string[] = [];
+        const conflicts: { manager: FtpManager; conflict: UploadConflict }[] = [];
 
         try {
           await vscode.window.withProgress(
@@ -536,34 +575,50 @@ export function activate(context: vscode.ExtensionContext) {
                       });
                     },
                     token,
-                    (fileName) => conflicts.push(fileName)
+                    (conflict) => conflicts.push({ manager, conflict })
                   );
                 }
               }
             }
           );
 
+          // Files changed on the server were skipped: the user explicitly
+          // asked for this upload, so ask (modal) whether to overwrite them.
           if (conflicts.length > 0) {
-            const list =
-              conflicts.length <= 5
-                ? conflicts.join(", ")
-                : vscode.l10n.t(
-                    "{0}, +{1} more",
-                    conflicts.slice(0, 5).join(", "),
-                    conflicts.length - 5
-                  );
-            vscode.window.showWarningMessage(
-              vscode.l10n.t(
-                "FTP: upload finished, but {0} file(s) skipped because they are newer on the server: {1}",
-                conflicts.length,
-                list
-              )
-            );
-          } else {
-            vscode.window.showInformationMessage(
-              vscode.l10n.t("FTP: upload finished.")
+            remoteProvider.refresh();
+            if (!(await confirmOverwriteConflicts(conflicts.map((c) => c.conflict)))) {
+              return;
+            }
+
+            await vscode.window.withProgress(
+              {
+                location: vscode.ProgressLocation.Notification,
+                title: vscode.l10n.t("FTP: uploading ({0} item(s))", conflicts.length),
+                cancellable: true,
+              },
+              async (progress, token) => {
+                let count = 0;
+                for (const { manager, conflict } of conflicts) {
+                  if (token.isCancellationRequested) {
+                    throw new OperationCancelledError();
+                  }
+                  await manager.uploadFileTo(conflict.localPath, conflict.remotePath);
+                  count++;
+                  progress.report({
+                    message: vscode.l10n.t(
+                      "{0} file(s) — {1}",
+                      count,
+                      conflict.relativePath
+                    ),
+                  });
+                }
+              }
             );
           }
+
+          vscode.window.showInformationMessage(
+            vscode.l10n.t("FTP: upload finished.")
+          );
           remoteProvider.refresh();
         } catch (err) {
           if (err instanceof OperationCancelledError) {
@@ -578,6 +633,19 @@ export function activate(context: vscode.ExtensionContext) {
         }
       }
     )
+  );
+
+  // Before a save overwrites the file, records its current mtime: once
+  // saved, the local file is always "now", so it can no longer be compared
+  // with the server's date to spot a remote change.
+  context.subscriptions.push(
+    vscode.workspace.onWillSaveTextDocument((event) => {
+      const uri = event.document.uri;
+      if (uri.scheme !== "file") return;
+      const folder = vscode.workspace.getWorkspaceFolder(uri);
+      if (!folder || !fs.existsSync(configFilePath(folder))) return;
+      getManager(context, folder)?.noteBeforeSave(uri.fsPath);
+    })
   );
 
   // Auto-upload on save

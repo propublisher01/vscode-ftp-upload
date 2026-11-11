@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.5.0
+
+- Now also published on [Open VSX](https://open-vsx.org/extension/proPublisher/ftp-upload-on-save)
+  (VSCodium, Cursor, Windsurf…).
+- Fixed: the "modified on the server" check never triggered on upload on
+  save, since saving makes the local file newer than anything on the
+  server. The extension now remembers each file's server date after every
+  upload/download and warns when it has changed since. For files it has
+  no date for yet (e.g. uploaded by an earlier version), a date-based
+  alert is only raised if the server's content really differs from the
+  version you started editing.
+- Manual upload (`FTP: Upload to Server`): files skipped because they
+  changed on the server can now be forced, via an "Upload anyway" dialog.
+- Fixed: a failure during the pre-upload check (network down, password
+  prompt cancelled) could silently stop all later uploads on save until
+  VS Code was restarted.
+
 ## 0.4.1
 
 - The setup wizard's generated `ftp-sync.json` now ignores `.vscode/**` by

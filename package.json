@@ -2,7 +2,7 @@
   "name": "ftp-upload-on-save",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "publisher": "proPublisher",
   "license": "MIT",
   "engines": {
@@ -184,13 +184,16 @@
     "watch": "node esbuild.js --watch",
     "vscode:prepublish": "npm run compile",
     "package": "vsce package",
-    "publish": "vsce publish"
+    "publish": "vsce publish",
+    "publish:ovsx": "ovsx publish",
+    "publish:all": "vsce publish && ovsx publish"
   },
   "devDependencies": {
     "@types/node": "^20.x",
     "@types/vscode": "^1.85.0",
     "@vscode/vsce": "^2.24.0",
     "esbuild": "^0.28.2",
+    "ovsx": "^1.2.0",
     "typescript": "^5.4.0"
   },
   "dependencies": {
