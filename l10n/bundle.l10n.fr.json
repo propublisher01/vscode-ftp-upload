@@ -76,7 +76,7 @@
   "Changed on both sides (conflict)": "Modifiés des deux côtés (conflit)",
   "Changed on the server": "Modifiés sur le serveur",
   "Changed locally": "Modifiés en local",
-  "new on the server": "nouveau sur le serveur",
+  "only on the server": "seulement sur le serveur",
   "not on the server": "absent du serveur",
   "Changed locally AND on the server since the last sync. Compare before choosing which version to keep.": "Modifié en local ET sur le serveur depuis la dernière synchronisation. Comparez avant de choisir quelle version garder.",
   "Changed on the server since the last sync. Download it before editing it.": "Modifié sur le serveur depuis la dernière synchronisation. Téléchargez-le avant de le modifier.",

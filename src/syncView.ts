@@ -47,7 +47,7 @@ class SyncFileItem extends vscode.TreeItem {
     const dir = path.posix.dirname(entry.relativePath);
     if (dir !== ".") parts.push(dir);
     if (showFolder) parts.push(entry.folder.name);
-    if (entry.localMissing) parts.push(vscode.l10n.t("new on the server"));
+    if (entry.localMissing) parts.push(vscode.l10n.t("only on the server"));
     else if (entry.remoteMissing) parts.push(vscode.l10n.t("not on the server"));
     this.description = parts.join(" · ");
 

@@ -60,10 +60,10 @@ Clicking a file opens a side-by-side comparison (server version on the left, rea
 
 How the lists fill up:
 - **Local side, live**: every file changed on disk appears right away. If the server copy has *also* changed since the last sync — e.g. Claude just edited an outdated local copy — the file goes straight to the conflicts and a notification tells you immediately, instead of at upload time.
-- **Server side, on demand**: the ↻ button (*FTP: Scan Server for Changes*) walks the server and lists what changed since the last sync. Run it before working on the project. Only folders present on both sides are compared (a folder that exists only on the server, like uploads or cache, is skipped), and deleted files are not listed.
+- **Server side, on demand**: the ↻ button (*FTP: Scan Server for Changes*) walks the server and lists what changed since the last sync, plus the files that exist only on the server. Run it before working on the project. Only folders present on both sides are compared (a folder that exists only on the server, like uploads or cache, is skipped).
 - **At startup**: local changes made since the last sync are listed again, without contacting the server.
 
-The first scan has no history to compare against: files whose size or date differ between local and server are listed (the direction is guessed from the dates), the others become the reference for later scans. Nothing is ever uploaded or downloaded without a click; *Mark as Synced* takes a difference you know is fine as the new reference.
+The first scan has no history to compare against: files whose size or date differ between local and server are listed (the direction is guessed from the dates), the others become the reference for later scans. Files that exist only locally are not listed on that first scan (notes, docs, files never deployed), only when created or changed afterwards. Nothing is ever uploaded or downloaded without a click; *Mark as Synced* takes a difference you know is fine as the new reference, and hides a server-only file until it changes on the server.
 
 ## Optional: DeploySafe integration
 

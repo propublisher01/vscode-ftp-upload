@@ -4,7 +4,8 @@ import * as fs from "fs";
 import * as os from "os";
 import * as crypto from "crypto";
 import { Writable } from "stream";
-import { Client, FileType } from "basic-ftp";
+import { Client, FileType, FTPContext, enterPassiveModeIPv6 } from "basic-ftp";
+import { connectForPassiveTransfer } from "basic-ftp/dist/transfer";
 import { minimatch } from "minimatch";
 import { FtpSyncConfig, getPassword, configFilePath } from "./config";
 
@@ -23,6 +24,9 @@ export interface FileSyncState {
   listSig?: string; // "size|rawModifiedAt" in the directory listing
   localMtime?: number; // undefined = no local copy at that time
   localSize?: number;
+  // "Mark as synced" on a server-only file: don't list it again unless it
+  // changes on the server.
+  dismissed?: boolean;
 }
 
 // A file that differs between local and server, for the sync view.
@@ -76,6 +80,44 @@ function snapshotFile(localPath: string): LocalSnapshot {
       stat.size <= MAX_CONTENT_COMPARE_BYTES
         ? crypto.createHash("sha1").update(fs.readFileSync(localPath)).digest("hex")
         : undefined,
+  };
+}
+
+// PASV, but the data connection always goes to the server we're already
+// connected to, whatever IP the reply announces. basic-ftp 6 instead
+// refuses a reply whose IP differs (FTP bounce protection), which also
+// breaks servers behind NAT that announce their private IP and don't
+// support EPSV — they worked with 5.x. Ignoring the announced IP keeps
+// both: no bounce possible, NAT servers still work.
+async function enterPassiveModeViaControlHost(ftp: FTPContext) {
+  const res = await ftp.request("PASV");
+  const match = res.message.match(/(?<![-\d])[-\d]+,[-\d]+,[-\d]+,[-\d]+,([-\d]+),([-\d]+)/);
+  if (!match) throw new Error(`Can't parse response to 'PASV': ${res.message}`);
+  const port = parseInt(match[1], 10) * 256 + parseInt(match[2], 10);
+  const host = ftp.socket.remoteAddress?.replace(/^::ffff:/i, "");
+  if (!host) throw new Error("Control socket is disconnected, can't get remote address.");
+  await connectForPassiveTransfer(host, port, ftp);
+  return res;
+}
+
+// Same selection as basic-ftp's own: try each mode once, keep the first
+// that works for the rest of the session.
+function firstWorkingTransferMode(client: Client) {
+  const candidates = [enterPassiveModeIPv6, enterPassiveModeViaControlHost];
+  return async (ftp: FTPContext) => {
+    let lastError: unknown;
+    for (const candidate of candidates) {
+      try {
+        const res = await candidate(ftp);
+        client.prepareTransfer = candidate;
+        return res;
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    throw new Error(
+      `None of the available transfer strategies work. Last error response was '${lastError}'.`
+    );
   };
 }
 
@@ -250,7 +292,7 @@ export class FtpManager {
   private markInSync(
     localPath: string,
     remotePath: string,
-    remote: { remoteMtime?: number; listSig?: string }
+    remote: { remoteMtime?: number; listSig?: string; dismissed?: boolean }
   ) {
     let local: fs.Stats | undefined;
     try {
@@ -352,6 +394,7 @@ export class FtpManager {
 
       const client = new Client();
       client.ftp.verbose = false;
+      client.prepareTransfer = firstWorkingTransferMode(client);
 
       await client.access({
         host: this.config.host,
@@ -827,19 +870,22 @@ export class FtpManager {
           remoteMtime - (this.clockSkewMs ?? 0) > local.mtimeMs;
         return entry(remoteNewer ? "remote" : "local", true);
       }
+      // Only on the server: always worth knowing, it may be needed locally.
+      if (remote) return entry("remote");
       if (firstScan) {
-        // One side only, no history: reference point for the next scans.
-        if (remote) {
-          this.setState(remotePath, {
-            remoteMtime: remote.modifiedAt?.getTime(),
-            listSig: listSig(remote),
-          });
-        } else {
-          this.markInSync(localPath, remotePath, {});
-        }
+        // Only local, no history (notes, docs, files never deployed):
+        // reference point for the next scans rather than noise.
+        this.markInSync(localPath, remotePath, {});
         return null;
       }
-      return entry(local ? "local" : "remote"); // new since the last scan
+      return entry("local"); // new since the last scan
+    }
+
+    if (!local && remote) {
+      // Only on the server (never downloaded, or deleted locally): listed
+      // unless the user dismissed it and it hasn't changed since.
+      const remoteChanged = await this.remoteChangedSince(state, remotePath, remote);
+      return !state.dismissed || remoteChanged ? entry("remote") : null;
     }
 
     let localChanged = false;
@@ -997,6 +1043,8 @@ export class FtpManager {
     this.markInSync(localPath, remotePath, {
       remoteMtime,
       listSig: remote ? listSig(remote) : undefined,
+      // Server-only file: hide it from the next scans until it changes.
+      dismissed: !fs.existsSync(localPath) || undefined,
     });
     this.syncedEmitter.fire(localPath);
   }

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.1
+
+- Security: FTP library upgraded to basic-ftp 6 (fixes a VS Code extension
+  host crash when the password contains a line break, and CPU/crash
+  denial-of-service issues from malicious directory listings), and
+  brace-expansion updated (CPU denial of service on crafted ignore
+  patterns).
+- Passive mode keeps working with servers behind NAT that announce a
+  private IP and don't support EPSV: the data connection always goes to
+  the server you are connected to, whatever IP it announces (which also
+  rules out FTP bounce attacks).
+- FTP Sync view: files that exist only on the server (in folders present
+  on both sides) are now always listed after a scan, with a Download
+  button; *Mark as Synced* hides one until it changes on the server.
+
 ## 0.6.0
 
 - New **FTP Sync** view: files changed locally (including outside the
