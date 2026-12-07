@@ -122,16 +122,22 @@ export function activate(context: vscode.ExtensionContext) {
   );
   remoteProviderRef = remoteProvider;
 
-  // "FTP Sync" view: files that differ between local and server.
-  const syncController = new SyncController(
-    (folder) => getManager(context, folder),
-    () => remoteProvider.refresh()
-  );
-  syncControllerRef = syncController;
-  context.subscriptions.push(syncController);
-  // Local changes made before this session (e.g. by Claude while auto-
-  // upload doesn't apply) — after startup, so activation stays quick.
-  setTimeout(() => void syncController.loadLocalChanges(), 3000);
+  // "FTP Sync" view: files that differ between local and server. Isolated:
+  // whatever goes wrong there must never stop upload on save, registered
+  // further down.
+  try {
+    const syncController = new SyncController(
+      (folder) => getManager(context, folder),
+      () => remoteProvider.refresh()
+    );
+    syncControllerRef = syncController;
+    context.subscriptions.push(syncController);
+    // Local changes made before this session (e.g. by Claude while auto-
+    // upload doesn't apply) — after startup, so activation stays quick.
+    setTimeout(() => void syncController.loadLocalChanges(), 3000);
+  } catch (err) {
+    console.error("FTP: sync view unavailable", err);
+  }
   context.subscriptions.push(
     vscode.window.createTreeView("ftpUpload.remoteFiles", {
       treeDataProvider: remoteProvider,

@@ -101,5 +101,7 @@
   "FTP: {0} file(s) downloaded.": "FTP : {0} fichier(s) téléchargé(s).",
   "FTP: could not mark \"{0}\" as synced — {1}": "FTP : impossible de marquer « {0} » comme synchronisé — {1}",
   "{0} (server ↔ local)": "{0} (serveur ↔ local)",
-  "FTP: {0} file(s) failed: {1}": "FTP : {0} fichier(s) en échec : {1}"
+  "FTP: {0} file(s) failed: {1}": "FTP : {0} fichier(s) en échec : {1}",
+  "Reload Window": "Recharger la fenêtre",
+  "FTP: the extension was updated — reload the window to show the new FTP Sync view.": "FTP : l'extension a été mise à jour — rechargez la fenêtre pour afficher la nouvelle vue FTP : Synchronisation."
 }

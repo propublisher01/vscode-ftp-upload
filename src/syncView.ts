@@ -108,10 +108,6 @@ export class SyncController
       watcher,
       watcher.onDidChange(onDisk),
       watcher.onDidCreate(onDisk),
-      vscode.window.createTreeView("ftpUpload.syncView", {
-        treeDataProvider: this,
-        canSelectMany: true,
-      }),
       vscode.commands.registerCommand("ftpUpload.scanServer", () => this.scanServer()),
       vscode.commands.registerCommand("ftpUpload.syncUpload", (item?: SyncItem, items?: SyncItem[]) =>
         this.upload(this.resolve(item, items, ["local"]))
@@ -132,6 +128,31 @@ export class SyncController
         this.markSynced(this.resolve(item, items, []))
       )
     );
+
+    // Throws "No view is registered" when the extension was updated in a
+    // window that still has the previous version's views (no reload).
+    // Everything else keeps working; the view appears after a reload.
+    try {
+      this.disposables.push(
+        vscode.window.createTreeView("ftpUpload.syncView", {
+          treeDataProvider: this,
+          canSelectMany: true,
+        })
+      );
+    } catch {
+      this.statusItem.command = "workbench.action.reloadWindow";
+      const reload = vscode.l10n.t("Reload Window");
+      void vscode.window
+        .showInformationMessage(
+          vscode.l10n.t("FTP: the extension was updated — reload the window to show the new FTP Sync view."),
+          reload
+        )
+        .then((choice) => {
+          if (choice === reload) {
+            void vscode.commands.executeCommand("workbench.action.reloadWindow");
+          }
+        });
+    }
     this.updateStatus();
   }
 

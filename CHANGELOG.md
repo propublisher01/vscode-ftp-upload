@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.2
+
+- Fixed: after an automatic update without reloading the window, the
+  extension failed to start ("No view is registered with id:
+  ftpUpload.syncView"), which also stopped upload on save. Everything now
+  starts normally and a message offers to reload the window to show the
+  FTP Sync view.
+- The `ftpUpload.configFile` setting is now resource-scoped (removes a
+  warning repeated in VS Code's logs, and allows a different value per
+  folder in a multi-root workspace).
+
 ## 0.6.1
 
 - Security: FTP library upgraded to basic-ftp 6 (fixes a VS Code extension
