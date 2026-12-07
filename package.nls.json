@@ -15,5 +15,14 @@
   "submenu.explorerMenu.label": "FTP",
   "view.remoteFiles.name": "FTP Remote Files",
   "config.title": "FTP Upload on Save",
-  "config.configFile.description": "Path to the config file (relative to the workspace root)"
+  "config.configFile.description": "Path to the config file (relative to the workspace root)",
+  "command.scanServer.title": "FTP: Scan Server for Changes",
+  "command.syncUploadAll.title": "FTP: Upload All Local Changes",
+  "command.syncDownloadAll.title": "Download All",
+  "command.syncUpload.title": "Upload",
+  "command.syncDownload.title": "Download",
+  "command.syncCompare.title": "Compare with Server",
+  "command.syncMarkSynced.title": "Mark as Synced",
+  "view.syncView.name": "FTP Sync",
+  "viewsWelcome.syncView": "No known difference between your local files and the server.\nFiles changed outside the editor (by Claude, a script…) show up here automatically.\n[Scan Server for Changes](command:ftpUpload.scanServer)\nScan before working on the project, to catch files changed on the server."
 }

@@ -5,6 +5,7 @@ import { loadConfig, resetPassword, getPassword, saveConfig, configFilePath, Ftp
 import { RemoteFilesProvider, RemoteItem } from "./remoteTree";
 import { FtpManager, OperationCancelledError, UploadConflict } from "./ftpManager";
 import { confirmSafeToUpload } from "./deploySafe";
+import { SyncController } from "./syncView";
 
 // One FtpManager instance per workspace folder — useful when several
 // projects with different configs/servers are open together.
@@ -18,6 +19,7 @@ const autoUploadOverride = new Map<string, boolean>();
 // Reference assigned in activate() — lets getManager() wire up refreshing
 // the remote view after every successful upload.
 let remoteProviderRef: RemoteFilesProvider | undefined;
+let syncControllerRef: SyncController | undefined;
 
 function getManager(
   context: vscode.ExtensionContext,
@@ -36,6 +38,7 @@ function getManager(
       remoteProviderRef?.refresh()
     );
     managers.set(key, manager);
+    syncControllerRef?.attach(manager);
   } else {
     manager.updateConfig(config);
   }
@@ -118,6 +121,17 @@ export function activate(context: vscode.ExtensionContext) {
     getManager(context, folder)
   );
   remoteProviderRef = remoteProvider;
+
+  // "FTP Sync" view: files that differ between local and server.
+  const syncController = new SyncController(
+    (folder) => getManager(context, folder),
+    () => remoteProvider.refresh()
+  );
+  syncControllerRef = syncController;
+  context.subscriptions.push(syncController);
+  // Local changes made before this session (e.g. by Claude while auto-
+  // upload doesn't apply) — after startup, so activation stays quick.
+  setTimeout(() => void syncController.loadLocalChanges(), 3000);
   context.subscriptions.push(
     vscode.window.createTreeView("ftpUpload.remoteFiles", {
       treeDataProvider: remoteProvider,
@@ -673,6 +687,7 @@ export function activate(context: vscode.ExtensionContext) {
       }
 
       const manager = getManager(context, folder);
+      syncControllerRef?.expectUpload(document.uri.fsPath);
       manager?.enqueueUpload(document.uri.fsPath);
     })
   );

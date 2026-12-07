@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.0
+
+- New **FTP Sync** view: files changed locally (including outside the
+  editor, e.g. by Claude or a script), changed on the server, or changed
+  on both sides, with upload/download/compare buttons and a status bar
+  counter. Local changes are detected live; a file edited locally while
+  the server copy had changed is flagged as a conflict immediately.
+  *FTP: Scan Server for Changes* lists what changed on the server since
+  the last sync.
+- An upload on save that is skipped (conflict) or fails now stays listed
+  in the FTP Sync view instead of being forgotten.
+- The remote file preview now goes through the shared FTP command queue
+  (it could collide with a transfer in progress).
+
 ## 0.5.0
 
 - Now also published on [Open VSX](https://open-vsx.org/extension/proPublisher/ftp-upload-on-save)

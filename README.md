@@ -48,6 +48,23 @@ Configurable in `ftp-sync.json`:
 ```
 Set `checkRemoteModifiedTime` to `false` to disable this check entirely. `clockToleranceSeconds` absorbs residual measurement imprecision (increase it if you get false positives).
 
+## Keeping local and server in sync (FTP Sync view)
+
+Files written to disk outside the editor — by an AI assistant such as Claude, a script, a `git pull` — don't trigger upload on save. The **"FTP Sync"** view in the explorer keeps track of what differs between your local files and the server, in three groups:
+
+- **Changed on the server**: download them before editing (☁⬇ on a file, or *Download All* on the group).
+- **Changed locally**: not uploaded yet (☁⬆ on a file, or *Upload All* on the group / view title).
+- **Changed on both sides (conflict)**: compare first, then keep one version.
+
+Clicking a file opens a side-by-side comparison (server version on the left, read-only; your local file on the right, editable — you can merge into it, then upload). A status bar counter (☁⬆ 3 ☁⬇ 2 ⚠ 1) opens the view.
+
+How the lists fill up:
+- **Local side, live**: every file changed on disk appears right away. If the server copy has *also* changed since the last sync — e.g. Claude just edited an outdated local copy — the file goes straight to the conflicts and a notification tells you immediately, instead of at upload time.
+- **Server side, on demand**: the ↻ button (*FTP: Scan Server for Changes*) walks the server and lists what changed since the last sync. Run it before working on the project. Only folders present on both sides are compared (a folder that exists only on the server, like uploads or cache, is skipped), and deleted files are not listed.
+- **At startup**: local changes made since the last sync are listed again, without contacting the server.
+
+The first scan has no history to compare against: files whose size or date differ between local and server are listed (the direction is guessed from the dates), the others become the reference for later scans. Nothing is ever uploaded or downloaded without a click; *Mark as Synced* takes a difference you know is fine as the new reference.
+
 ## Optional: DeploySafe integration
 
 If [DeploySafe](https://marketplace.visualstudio.com/items?itemName=proPublisher.deploy-safe)

@@ -2,7 +2,7 @@
   "name": "ftp-upload-on-save",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "publisher": "proPublisher",
   "license": "MIT",
   "engines": {
@@ -77,6 +77,41 @@
       {
         "command": "ftpUpload.uploadToServer",
         "title": "%command.uploadToServer.title%"
+      },
+      {
+        "command": "ftpUpload.scanServer",
+        "title": "%command.scanServer.title%",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "ftpUpload.syncUploadAll",
+        "title": "%command.syncUploadAll.title%",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "ftpUpload.syncDownloadAll",
+        "title": "%command.syncDownloadAll.title%",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "ftpUpload.syncUpload",
+        "title": "%command.syncUpload.title%",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "ftpUpload.syncDownload",
+        "title": "%command.syncDownload.title%",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "ftpUpload.syncCompare",
+        "title": "%command.syncCompare.title%",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "ftpUpload.syncMarkSynced",
+        "title": "%command.syncMarkSynced.title%",
+        "icon": "$(check)"
       }
     ],
     "submenus": [
@@ -90,6 +125,10 @@
         {
           "id": "ftpUpload.remoteFiles",
           "name": "%view.remoteFiles.name%"
+        },
+        {
+          "id": "ftpUpload.syncView",
+          "name": "%view.syncView.name%"
         }
       ]
     },
@@ -121,6 +160,16 @@
           "command": "ftpUpload.refreshRemoteFiles",
           "when": "view == ftpUpload.remoteFiles",
           "group": "navigation"
+        },
+        {
+          "command": "ftpUpload.scanServer",
+          "when": "view == ftpUpload.syncView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "ftpUpload.syncUploadAll",
+          "when": "view == ftpUpload.syncView",
+          "group": "navigation@2"
         }
       ],
       "view/item/context": [
@@ -143,6 +192,51 @@
           "command": "ftpUpload.deleteRemote",
           "when": "view == ftpUpload.remoteFiles && viewItem =~ /^ftp/",
           "group": "7_ftpActions@2"
+        },
+        {
+          "command": "ftpUpload.syncDownloadAll",
+          "when": "view == ftpUpload.syncView && viewItem == ftpSyncGroup:remote",
+          "group": "inline"
+        },
+        {
+          "command": "ftpUpload.syncUploadAll",
+          "when": "view == ftpUpload.syncView && viewItem == ftpSyncGroup:local",
+          "group": "inline"
+        },
+        {
+          "command": "ftpUpload.syncCompare",
+          "when": "view == ftpUpload.syncView && viewItem =~ /^ftpSyncFile:/",
+          "group": "inline@1"
+        },
+        {
+          "command": "ftpUpload.syncDownload",
+          "when": "view == ftpUpload.syncView && viewItem == ftpSyncFile:remote",
+          "group": "inline@2"
+        },
+        {
+          "command": "ftpUpload.syncUpload",
+          "when": "view == ftpUpload.syncView && viewItem == ftpSyncFile:local",
+          "group": "inline@2"
+        },
+        {
+          "command": "ftpUpload.syncCompare",
+          "when": "view == ftpUpload.syncView && viewItem =~ /^ftpSyncFile:/",
+          "group": "1_sync@1"
+        },
+        {
+          "command": "ftpUpload.syncDownload",
+          "when": "view == ftpUpload.syncView && viewItem =~ /^ftpSyncFile:(remote|conflict)$/",
+          "group": "1_sync@2"
+        },
+        {
+          "command": "ftpUpload.syncUpload",
+          "when": "view == ftpUpload.syncView && viewItem =~ /^ftpSyncFile:(local|conflict)$/",
+          "group": "1_sync@3"
+        },
+        {
+          "command": "ftpUpload.syncMarkSynced",
+          "when": "view == ftpUpload.syncView && viewItem =~ /^ftpSyncFile:/",
+          "group": "2_state@1"
         }
       ],
       "commandPalette": [
@@ -165,6 +259,26 @@
         {
           "command": "ftpUpload.uploadToServer",
           "when": "false"
+        },
+        {
+          "command": "ftpUpload.syncUpload",
+          "when": "false"
+        },
+        {
+          "command": "ftpUpload.syncDownload",
+          "when": "false"
+        },
+        {
+          "command": "ftpUpload.syncCompare",
+          "when": "false"
+        },
+        {
+          "command": "ftpUpload.syncMarkSynced",
+          "when": "false"
+        },
+        {
+          "command": "ftpUpload.syncDownloadAll",
+          "when": "false"
         }
       ]
     },
@@ -177,7 +291,13 @@
           "description": "%config.configFile.description%"
         }
       }
-    }
+    },
+    "viewsWelcome": [
+      {
+        "view": "ftpUpload.syncView",
+        "contents": "%viewsWelcome.syncView%"
+      }
+    ]
   },
   "scripts": {
     "compile": "tsc -p ./ --noEmit && node esbuild.js",

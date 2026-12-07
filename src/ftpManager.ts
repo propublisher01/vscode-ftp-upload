@@ -12,7 +12,34 @@ export interface RemoteEntry {
   name: string;
   isDirectory: boolean;
   size: number;
-  modifiedAt?: Date;
+  modifiedAt?: Date; // only with MLSD (precise, UTC)
+  rawModifiedAt: string; // as the listing gives it, whatever the format
+}
+
+// What we know of a file at the moment local and remote were last in
+// sync (after our own upload/download, or a scan that found them equal).
+export interface FileSyncState {
+  remoteMtime?: number; // server mtime (ms, MDTM/MLSD); undefined = unknown/absent
+  listSig?: string; // "size|rawModifiedAt" in the directory listing
+  localMtime?: number; // undefined = no local copy at that time
+  localSize?: number;
+}
+
+// A file that differs between local and server, for the sync view.
+export interface SyncEntry {
+  folder: vscode.WorkspaceFolder;
+  localPath: string;
+  remotePath: string;
+  relativePath: string;
+  kind: "local" | "remote" | "conflict";
+  // No sync history for this file: the direction was guessed from dates.
+  guessed?: boolean;
+  localMissing?: boolean;
+  remoteMissing?: boolean;
+}
+
+function listSig(entry: RemoteEntry): string {
+  return `${entry.size}|${entry.rawModifiedAt}`;
 }
 
 interface QueuedUpload {
@@ -72,14 +99,36 @@ export class FtpManager {
   // in sync (often untrue in practice).
   private clockSkewMs: number | null = null;
 
-  // Remote modification time (server clock, ms) of each file right after
-  // we last uploaded or downloaded it — the last known "in sync" state.
-  // A conflict is then simply "the remote mtime changed since", a
-  // server-vs-server comparison that needs no clock skew guessing.
-  // Persisted in workspaceState (keyed by server) so it survives restarts.
-  private syncedRemoteMtimes: Map<string, number> | null = null;
-  private syncedStorageKey = "";
+  // Per remote path: the file's state when local and remote were last in
+  // sync (see FileSyncState). An upload conflict is then simply "the
+  // remote mtime changed since", a server-vs-server comparison that needs
+  // no clock skew guessing; a pending local change is "the local mtime or
+  // size changed since". Persisted in workspaceState (keyed by server) so
+  // it survives restarts.
+  private syncStates: Map<string, FileSyncState> | null = null;
+  private syncStorageKey = "";
   private persistTimer: NodeJS.Timeout | undefined;
+
+  // Fired with the local path after every upload/download, so the sync
+  // view can drop files that are now in sync.
+  private readonly syncedEmitter = new vscode.EventEmitter<string>();
+  readonly onDidSyncFile = this.syncedEmitter.event;
+
+  // Fired when an upload on save is skipped (conflict) or fails, so the
+  // file shows up in the sync view instead of being forgotten.
+  private readonly unsyncedEmitter = new vscode.EventEmitter<SyncEntry>();
+  readonly onDidLeaveUnsynced = this.unsyncedEmitter.event;
+
+  private unsyncedEntry(item: QueuedUpload, kind: SyncEntry["kind"]): SyncEntry {
+    return {
+      folder: this.workspaceFolder,
+      localPath: item.localPath,
+      remotePath: item.remotePath,
+      relativePath:
+        this.trackedRelativePath(item.localPath) ?? path.basename(item.localPath),
+      kind,
+    };
+  }
 
   // Local file state (mtime + content hash) just BEFORE a save overwrote
   // it — saving bumps the mtime to "now", which would make the local file
@@ -151,42 +200,93 @@ export class FtpManager {
     this.config = config;
   }
 
-  private syncedMtimes(): Map<string, number> {
-    const key = `ftpUpload.syncedRemoteMtimes:${this.config.user}@${this.config.host}:${this.config.port}`;
-    if (this.syncedRemoteMtimes && this.syncedStorageKey === key) {
-      return this.syncedRemoteMtimes;
+  private serverKey(): string {
+    return `${this.config.user}@${this.config.host}:${this.config.port}`;
+  }
+
+  private states(): Map<string, FileSyncState> {
+    const key = `ftpUpload.syncState:${this.serverKey()}`;
+    if (this.syncStates && this.syncStorageKey === key) {
+      return this.syncStates;
     }
     // Server changed in the config: save the previous server's entries first.
-    if (this.syncedRemoteMtimes) this.flushSyncedMtimes();
+    if (this.syncStates) this.flushSyncStates();
 
-    const stored = this.context.workspaceState.get<Record<string, number>>(key, {});
-    this.syncedRemoteMtimes = new Map(Object.entries(stored));
-    this.syncedStorageKey = key;
-    return this.syncedRemoteMtimes;
+    let stored = this.context.workspaceState.get<Record<string, FileSyncState>>(key);
+    if (!stored) {
+      // 0.5.0 only remembered the remote mtime.
+      const legacy = this.context.workspaceState.get<Record<string, number>>(
+        `ftpUpload.syncedRemoteMtimes:${this.serverKey()}`,
+        {}
+      );
+      stored = Object.fromEntries(
+        Object.entries(legacy).map(([p, ms]) => [p, { remoteMtime: ms }])
+      );
+    }
+    this.syncStates = new Map(Object.entries(stored));
+    this.syncStorageKey = key;
+    return this.syncStates;
+  }
+
+  private getState(remotePath: string): FileSyncState | undefined {
+    return this.states().get(path.posix.normalize(remotePath));
   }
 
   // undefined = forget (unknown state, fall back to the local baseline).
-  private rememberRemoteMtime(remotePath: string, ms: number | undefined) {
-    const map = this.syncedMtimes();
+  private setState(remotePath: string, state: FileSyncState | undefined) {
+    const map = this.states();
     const key = path.posix.normalize(remotePath);
-    if (ms === undefined) {
+    if (state === undefined) {
       if (!map.delete(key)) return;
     } else {
-      map.set(key, ms);
+      map.set(key, state);
     }
     // Debounced: a folder upload would otherwise rewrite the whole map
     // once per file.
-    this.persistTimer ??= setTimeout(() => this.flushSyncedMtimes(), 1000);
+    this.persistTimer ??= setTimeout(() => this.flushSyncStates(), 1000);
   }
 
-  private flushSyncedMtimes() {
+  // Records "local and remote are in sync now" for a file.
+  private markInSync(
+    localPath: string,
+    remotePath: string,
+    remote: { remoteMtime?: number; listSig?: string }
+  ) {
+    let local: fs.Stats | undefined;
+    try {
+      local = fs.statSync(localPath);
+    } catch {
+      // no local copy
+    }
+    this.setState(remotePath, {
+      ...remote,
+      localMtime: local?.mtimeMs,
+      localSize: local?.size,
+    });
+  }
+
+  private flushSyncStates() {
     if (this.persistTimer) clearTimeout(this.persistTimer);
     this.persistTimer = undefined;
-    if (!this.syncedRemoteMtimes) return;
+    if (!this.syncStates) return;
     void this.context.workspaceState.update(
-      this.syncedStorageKey,
-      Object.fromEntries(this.syncedRemoteMtimes)
+      this.syncStorageKey,
+      Object.fromEntries(this.syncStates)
     );
+  }
+
+  // Workspace-relative path with "/" separators, or null if the file is
+  // outside the workspace folder or ignored.
+  trackedRelativePath(localPath: string): string | null {
+    const relative = path.relative(this.workspaceFolder.uri.fsPath, localPath);
+    if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
+      return null;
+    }
+    return this.isIgnored(relative) ? null : relative.split(path.sep).join("/");
+  }
+
+  remotePathFor(relativePath: string): string {
+    return path.posix.join(this.config.remoteRoot, relativePath);
   }
 
   // Called from onWillSaveTextDocument, while the file on disk still has
@@ -202,7 +302,7 @@ export class FtpManager {
       .join(this.config.remoteRoot, relative)
       .split(path.sep)
       .join("/");
-    if (this.syncedMtimes().has(path.posix.normalize(remotePath))) return;
+    if (this.getState(remotePath)?.remoteMtime !== undefined) return;
 
     try {
       this.localBaselines.set(localPath, snapshotFile(localPath));
@@ -330,15 +430,18 @@ export class FtpManager {
       // Remembers the new remote mtime (next conflict check baseline) and
       // calibrates clock skew — non-blocking if the server doesn't
       // support MDTM.
+      let remoteMtime: number | undefined;
       try {
         const remoteDate = await client.lastMod(remotePath);
         this.clockSkewMs = remoteDate.getTime() - Date.now();
-        this.rememberRemoteMtime(remotePath, remoteDate.getTime());
+        remoteMtime = remoteDate.getTime();
       } catch {
-        this.rememberRemoteMtime(remotePath, undefined);
+        // no MDTM: the next check falls back to dates/content
       }
+      this.markInSync(localPath, remotePath, { remoteMtime });
     });
     this.localBaselines.delete(localPath);
+    this.syncedEmitter.fire(localPath);
   }
 
   // Returns a remote file's modification date, or null if it doesn't
@@ -371,7 +474,7 @@ export class FtpManager {
     // Best case: we know the remote mtime from our own last upload or
     // download. Both values come from the server's clock, so any change
     // (beyond MDTM's 1-second rounding) means something else wrote it.
-    const known = this.syncedMtimes().get(path.posix.normalize(remotePath));
+    const known = this.getState(remotePath)?.remoteMtime;
     if (known !== undefined) {
       return {
         conflict: Math.abs(remoteDate.getTime() - known) >= 1000,
@@ -398,7 +501,10 @@ export class FtpManager {
     // by a version that didn't remember remote dates. If the server still
     // holds exactly the content we started from, nobody else changed it.
     if (await this.remoteHasContent(remotePath, baseline ?? snapshotFile(localPath))) {
-      this.rememberRemoteMtime(remotePath, remoteDate.getTime());
+      this.setState(remotePath, {
+        ...this.getState(remotePath),
+        remoteMtime: remoteDate.getTime(),
+      });
       return { conflict: false, remoteDate };
     }
     return { conflict: true, remoteDate };
@@ -482,6 +588,7 @@ export class FtpManager {
       this.statusBar.text = vscode.l10n.t("$(check) Synced {0} ({1})", fileName, now);
       this.onUploadComplete?.();
     } catch (err) {
+      this.unsyncedEmitter.fire(this.unsyncedEntry(item, "local"));
       this.statusBar.text = vscode.l10n.t("$(error) Upload failed {0}", fileName);
       vscode.window.showErrorMessage(
         vscode.l10n.t("FTP Upload: failed for {0} — {1}", fileName, String(err))
@@ -494,6 +601,7 @@ export class FtpManager {
   // are updated like for any other upload.
   private reportSaveConflict(item: QueuedUpload, remoteDate?: Date) {
     const fileName = path.basename(item.localPath);
+    this.unsyncedEmitter.fire(this.unsyncedEntry(item, "conflict"));
     this.statusBar.text = vscode.l10n.t("$(warning) Conflict {0}", fileName);
     const when = remoteDate ? remoteDate.toLocaleString() : "";
     const uploadAnyway = vscode.l10n.t("Upload anyway");
@@ -581,45 +689,382 @@ export class FtpManager {
           isDirectory: f.type === FileType.Directory,
           size: f.size,
           modifiedAt: f.modifiedAt,
+          rawModifiedAt: f.rawModifiedAt,
         }));
     });
   }
 
-  // Downloads a temporary copy of a remote file for read-only preview —
-  // not a real mounted remote filesystem (the model stays "edit locally,
-  // upload on save").
+  // Downloads a temporary copy of a remote file for read-only preview or
+  // comparison — not a real mounted remote filesystem (the model stays
+  // "edit locally, upload on save").
   async downloadToTemp(remotePath: string): Promise<string> {
-    const client = await this.ensureConnected();
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ftp-preview-"));
     const localPath = path.join(tmpDir, path.basename(remotePath));
-    await client.downloadTo(localPath, remotePath);
+    await this.exec((client) => client.downloadTo(localPath, remotePath));
     return localPath;
   }
 
-  // Downloads a remote file to a specific local path (not a temp one) —
-  // used by the tree view's "Download" action. Local and remote are now in
-  // sync, so the remote mtime becomes the next conflict check's baseline.
-  // rememberRemoteTime=false skips the extra MDTM round-trip (folder
-  // downloads) and just forgets the old baseline instead, so a stale one
-  // can't raise a false conflict on the next save.
+  // Downloads a remote file to a specific local path (not a temp one).
+  // Local and remote are now in sync: remember the remote state as the
+  // next checks' baseline. A folder download passes its listing entry,
+  // which saves an MDTM round-trip per file.
   async downloadFileTo(
     remotePath: string,
     localPath: string,
-    rememberRemoteTime = true
+    entry?: RemoteEntry
   ): Promise<void> {
     fs.mkdirSync(path.dirname(localPath), { recursive: true });
     await this.exec(async (client) => {
       await client.downloadTo(localPath, remotePath);
-      if (!rememberRemoteTime) return;
-      try {
-        const remoteDate = await client.lastMod(remotePath);
-        this.rememberRemoteMtime(remotePath, remoteDate.getTime());
-      } catch {
-        this.rememberRemoteMtime(remotePath, undefined);
+      let remoteMtime = entry?.modifiedAt?.getTime();
+      if (!entry) {
+        try {
+          remoteMtime = (await client.lastMod(remotePath)).getTime();
+        } catch {
+          // no MDTM: the next check falls back to dates/content
+        }
       }
+      this.markInSync(localPath, remotePath, {
+        remoteMtime,
+        listSig: entry ? listSig(entry) : undefined,
+      });
     });
-    if (!rememberRemoteTime) this.rememberRemoteMtime(remotePath, undefined);
     this.localBaselines.delete(localPath);
+    this.syncedEmitter.fire(localPath);
+  }
+
+  // ---- Sync view: what differs between local and server ----
+
+  private scannedKey(): string {
+    return `ftpUpload.syncScanned:${this.serverKey()}:${path.posix.normalize(this.config.remoteRoot)}`;
+  }
+
+  // Precise remote mtime: the MLSD date from the listing when the server
+  // supports it, else MDTM.
+  private async remoteMtimeOf(
+    remotePath: string,
+    entry: RemoteEntry
+  ): Promise<number | undefined> {
+    if (entry.modifiedAt) return entry.modifiedAt.getTime();
+    return (await this.getRemoteModifiedTime(remotePath))?.getTime();
+  }
+
+  // Has the server copy changed since the file was last in sync?
+  private async remoteChangedSince(
+    state: FileSyncState,
+    remotePath: string,
+    entry: RemoteEntry
+  ): Promise<boolean> {
+    const sig = listSig(entry);
+    if (state.listSig === sig) return false;
+    // Only known locally until now, or no date to double-check with.
+    if (state.remoteMtime === undefined) return true;
+
+    // The listing line changed or was never recorded: check the date
+    // itself. It may be our own upload since, or LIST switching to its
+    // "year" format for files older than 6 months.
+    const ms = await this.remoteMtimeOf(remotePath, entry);
+    if (ms !== undefined && Math.abs(ms - state.remoteMtime) < 1000) {
+      this.setState(remotePath, { ...state, listSig: sig });
+      return false;
+    }
+    return true;
+  }
+
+  // No sync history: same size, and either the server copy isn't newer
+  // than the local file or the contents are identical.
+  private async looksSame(
+    localPath: string,
+    local: fs.Stats,
+    remotePath: string,
+    remote: RemoteEntry,
+    remoteMtime?: number
+  ): Promise<boolean> {
+    if (local.size !== remote.size) return false;
+    if (remoteMtime !== undefined) {
+      const toleranceMs = (this.config.clockToleranceSeconds ?? 5) * 1000;
+      const adjustedRemoteMs = remoteMtime - (this.clockSkewMs ?? 0);
+      if (adjustedRemoteMs <= local.mtimeMs + toleranceMs) return true;
+    }
+    return this.remoteHasContent(remotePath, snapshotFile(localPath));
+  }
+
+  private async classify(
+    relativePath: string,
+    local: fs.Stats | undefined,
+    remote: RemoteEntry | undefined,
+    firstScan: boolean
+  ): Promise<SyncEntry | null> {
+    const localPath = path.join(
+      this.workspaceFolder.uri.fsPath,
+      ...relativePath.split("/")
+    );
+    const remotePath = this.remotePathFor(relativePath);
+    const entry = (
+      kind: SyncEntry["kind"],
+      guessed = false
+    ): SyncEntry => ({
+      folder: this.workspaceFolder,
+      localPath,
+      remotePath,
+      relativePath,
+      kind,
+      guessed,
+      localMissing: !local,
+      remoteMissing: !remote,
+    });
+
+    const state = this.getState(remotePath);
+    if (!state) {
+      if (local && remote) {
+        const remoteMtime = await this.remoteMtimeOf(remotePath, remote);
+        if (await this.looksSame(localPath, local, remotePath, remote, remoteMtime)) {
+          this.markInSync(localPath, remotePath, { remoteMtime, listSig: listSig(remote) });
+          return null;
+        }
+        const remoteNewer =
+          remoteMtime !== undefined &&
+          remoteMtime - (this.clockSkewMs ?? 0) > local.mtimeMs;
+        return entry(remoteNewer ? "remote" : "local", true);
+      }
+      if (firstScan) {
+        // One side only, no history: reference point for the next scans.
+        if (remote) {
+          this.setState(remotePath, {
+            remoteMtime: remote.modifiedAt?.getTime(),
+            listSig: listSig(remote),
+          });
+        } else {
+          this.markInSync(localPath, remotePath, {});
+        }
+        return null;
+      }
+      return entry(local ? "local" : "remote"); // new since the last scan
+    }
+
+    let localChanged = false;
+    if (local && state.localMtime !== undefined) {
+      localChanged = local.mtimeMs !== state.localMtime || local.size !== state.localSize;
+    } else if (local && state.remoteMtime !== undefined) {
+      // No local reference (state from 0.5.0, which only kept the remote
+      // date, or a server-only file then): changed if edited after the
+      // server copy was written.
+      const toleranceMs = (this.config.clockToleranceSeconds ?? 5) * 1000;
+      localChanged =
+        local.mtimeMs > state.remoteMtime - (this.clockSkewMs ?? 0) + toleranceMs;
+    } else if (local) {
+      localChanged = true;
+    }
+    const remoteChanged =
+      !!remote && (await this.remoteChangedSince(state, remotePath, remote));
+
+    if (localChanged && remoteChanged) return entry("conflict");
+    if (localChanged) return entry("local");
+    if (remoteChanged) return entry("remote");
+
+    // In sync: complete a state that had no local reference yet.
+    if (local && state.localMtime === undefined) {
+      this.setState(remotePath, {
+        ...this.getState(remotePath),
+        localMtime: local.mtimeMs,
+        localSize: local.size,
+      });
+    }
+    return null;
+  }
+
+  // Walks local and remote trees together and returns what differs since
+  // the last sync. Only folders present on BOTH sides are compared: a
+  // folder on one side only (uploads/cache on the server, docs/tests
+  // locally) is not part of what gets deployed. Deletions are not listed.
+  async scanForChanges(
+    token: vscode.CancellationToken,
+    onProgress?: (folder: string, filesChecked: number) => void
+  ): Promise<SyncEntry[]> {
+    const firstScan = !this.context.workspaceState.get<boolean>(this.scannedKey());
+    const root = this.workspaceFolder.uri.fsPath;
+    const results: SyncEntry[] = [];
+    let checked = 0;
+
+    const walk = async (relDir: string): Promise<void> => {
+      if (token.isCancellationRequested) throw new OperationCancelledError();
+      onProgress?.(relDir || "/", checked);
+
+      const remoteEntries = await this.listDirectory(this.remotePathFor(relDir));
+      let localDirents: fs.Dirent[];
+      try {
+        localDirents = fs.readdirSync(path.join(root, relDir), { withFileTypes: true });
+      } catch {
+        return;
+      }
+      const remoteByName = new Map(remoteEntries.map((e) => [e.name, e]));
+      const localByName = new Map(localDirents.map((d) => [d.name, d]));
+      const names = [...new Set([...remoteByName.keys(), ...localByName.keys()])].sort();
+
+      for (const name of names) {
+        if (token.isCancellationRequested) throw new OperationCancelledError();
+        const rel = relDir ? `${relDir}/${name}` : name;
+        const remote = remoteByName.get(name);
+        const local = localByName.get(name);
+
+        if (remote?.isDirectory || local?.isDirectory()) {
+          if (remote?.isDirectory && local?.isDirectory() && !this.isIgnored(rel + "/")) {
+            await walk(rel);
+          }
+          continue;
+        }
+        if (this.isIgnored(rel)) continue;
+
+        let localStat: fs.Stats | undefined;
+        if (local?.isFile()) {
+          try {
+            localStat = fs.statSync(path.join(root, rel));
+          } catch {
+            // vanished meanwhile
+          }
+        }
+        if (!localStat && !remote) continue;
+
+        const found = await this.classify(rel, localStat, remote, firstScan);
+        if (found) results.push(found);
+        checked++;
+      }
+    };
+
+    await walk("");
+    await this.context.workspaceState.update(this.scannedKey(), true);
+    return results;
+  }
+
+  // Local files changed since they were last in sync, found from the
+  // remembered state alone — no server access. Run at startup so changes
+  // made while VS Code was closed, or before a restart, are listed again.
+  async findLocalChanges(): Promise<SyncEntry[]> {
+    const root = this.workspaceFolder.uri.fsPath;
+    const results: SyncEntry[] = [];
+
+    const walk = async (relDir: string): Promise<void> => {
+      let dirents: fs.Dirent[];
+      try {
+        dirents = await fs.promises.readdir(path.join(root, relDir), { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const d of dirents) {
+        const rel = relDir ? `${relDir}/${d.name}` : d.name;
+        if (d.isDirectory()) {
+          if (!this.isIgnored(rel + "/")) await walk(rel);
+          continue;
+        }
+        if (!d.isFile() || this.isIgnored(rel)) continue;
+
+        const remotePath = this.remotePathFor(rel);
+        const state = this.getState(remotePath);
+        if (state?.localMtime === undefined) continue; // no history: unknown
+        const localPath = path.join(root, ...rel.split("/"));
+        try {
+          const stat = await fs.promises.stat(localPath);
+          if (stat.mtimeMs !== state.localMtime || stat.size !== state.localSize) {
+            results.push({
+              folder: this.workspaceFolder,
+              localPath,
+              remotePath,
+              relativePath: rel,
+              kind: "local",
+            });
+          }
+        } catch {
+          // vanished meanwhile
+        }
+      }
+    };
+
+    await walk("");
+    return results;
+  }
+
+  // "Mark as synced": takes both sides as they are now as the new
+  // reference, e.g. for a difference the user knows is fine.
+  async acceptCurrentState(localPath: string, remotePath: string): Promise<void> {
+    let remote: RemoteEntry | undefined;
+    try {
+      const list = await this.listDirectory(path.posix.dirname(remotePath));
+      remote = list.find((e) => e.name === path.posix.basename(remotePath));
+    } catch {
+      // folder missing on the server
+    }
+    const remoteMtime = remote ? await this.remoteMtimeOf(remotePath, remote) : undefined;
+    this.markInSync(localPath, remotePath, {
+      remoteMtime,
+      listSig: remote ? listSig(remote) : undefined,
+    });
+    this.syncedEmitter.fire(localPath);
+  }
+
+  // For files that just changed on disk (outside or inside the editor):
+  // still in sync, changed locally only, or changed on both sides — the
+  // server copy also changed since the last sync, e.g. Claude just edited
+  // an outdated local copy. Never throws: an unreachable server just
+  // leaves the file as a local change.
+  async checkLocalChanges(
+    localPaths: string[]
+  ): Promise<{ entries: SyncEntry[]; inSync: string[] }> {
+    const entries: SyncEntry[] = [];
+    const inSync: string[] = [];
+    const listings = new Map<string, Map<string, RemoteEntry> | null>();
+
+    for (const localPath of localPaths) {
+      const relativePath = this.trackedRelativePath(localPath);
+      if (!relativePath) continue;
+
+      let local: fs.Stats;
+      try {
+        local = fs.statSync(localPath);
+      } catch {
+        inSync.push(localPath); // deleted: nothing to upload
+        continue;
+      }
+      if (!local.isFile()) continue;
+
+      const remotePath = this.remotePathFor(relativePath);
+      const state = this.getState(remotePath);
+      if (state && state.localMtime === local.mtimeMs && state.localSize === local.size) {
+        inSync.push(localPath); // e.g. written by our own download
+        continue;
+      }
+
+      const base = { folder: this.workspaceFolder, localPath, remotePath, relativePath };
+      if (!state || (state.remoteMtime === undefined && state.listSig === undefined)) {
+        entries.push({ ...base, kind: "local" });
+        continue;
+      }
+
+      const dir = path.posix.dirname(remotePath);
+      if (!listings.has(dir)) {
+        try {
+          const list = await this.listDirectory(dir);
+          listings.set(dir, new Map(list.map((e) => [e.name, e])));
+        } catch {
+          listings.set(dir, null);
+        }
+      }
+      const listing = listings.get(dir);
+      const remote = listing?.get(path.posix.basename(remotePath));
+      let remoteChanged = false;
+      if (remote && !remote.isDirectory) {
+        try {
+          remoteChanged = await this.remoteChangedSince(state, remotePath, remote);
+        } catch {
+          // can't tell: treat as a plain local change
+        }
+      }
+      entries.push({
+        ...base,
+        kind: remoteChanged ? "conflict" : "local",
+        remoteMissing: listing ? !remote : undefined,
+      });
+    }
+    return { entries, inSync };
   }
 
   // Custom recursive download rather than basic-ftp's built-in
@@ -657,7 +1102,7 @@ export class FtpManager {
         }
       } else {
         try {
-          await this.downloadFileTo(childRemote, childLocal, false);
+          await this.downloadFileTo(childRemote, childLocal, entry);
           onFile?.(entry.name);
         } catch (err) {
           if (err instanceof OperationCancelledError) throw err;
@@ -693,8 +1138,10 @@ export class FtpManager {
   }
 
   dispose() {
-    this.flushSyncedMtimes();
+    this.flushSyncStates();
     this.client?.close();
     this.statusBar.dispose();
+    this.syncedEmitter.dispose();
+    this.unsyncedEmitter.dispose();
   }
 }

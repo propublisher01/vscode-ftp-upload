@@ -15,5 +15,14 @@
   "submenu.explorerMenu.label": "FTP",
   "view.remoteFiles.name": "Fichiers distants FTP",
   "config.title": "Upload FTP à la sauvegarde",
-  "config.configFile.description": "Chemin du fichier de configuration (relatif à la racine du workspace)"
+  "config.configFile.description": "Chemin du fichier de configuration (relatif à la racine du workspace)",
+  "command.scanServer.title": "FTP : Analyser le serveur",
+  "command.syncUploadAll.title": "FTP : Envoyer toutes les modifications locales",
+  "command.syncDownloadAll.title": "Tout télécharger",
+  "command.syncUpload.title": "Envoyer",
+  "command.syncDownload.title": "Télécharger",
+  "command.syncCompare.title": "Comparer avec le serveur",
+  "command.syncMarkSynced.title": "Marquer comme synchronisé",
+  "view.syncView.name": "FTP : Synchronisation",
+  "viewsWelcome.syncView": "Aucune différence connue entre vos fichiers locaux et le serveur.\nLes fichiers modifiés hors de l'éditeur (par Claude, un script…) apparaissent ici automatiquement.\n[Analyser le serveur](command:ftpUpload.scanServer)\nLancez l'analyse avant de travailler sur le projet, pour repérer les fichiers modifiés sur le serveur."
 }
