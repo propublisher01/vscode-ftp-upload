@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.3
+
+- FTP Sync view: fewer false "Changed locally" entries.
+  - A file rewritten with identical content (formatter, git, a tool
+    touching it) no longer counts as a change: the sync state now keeps a
+    content hash, compared when only the date moved.
+  - A file with no sync history is only listed when it was really written
+    at the time of the disk event, and not at all if its content is the
+    same as on the server (it then gets a sync history).
+
 ## 0.6.2
 
 - Fixed: after an automatic update without reloading the window, the

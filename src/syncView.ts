@@ -85,6 +85,7 @@ export class SyncController
   readonly onDidChangeTreeData = this.changeEmitter.event;
 
   private pendingPaths = new Set<string>();
+  private eventTimes = new Map<string, number>();
   private debounceTimer: NodeJS.Timeout | undefined;
   private flushChain: Promise<void> = Promise.resolve();
   private expectedUploads = new Map<string, number>();
@@ -261,6 +262,7 @@ export class SyncController
     // patterns are applied per folder in flush().
     if (/[\\/](\.git|node_modules)[\\/]/.test(uri.fsPath)) return;
     this.pendingPaths.add(uri.fsPath);
+    this.eventTimes.set(uri.fsPath, Date.now());
     if (this.debounceTimer) clearTimeout(this.debounceTimer);
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = undefined;
@@ -287,7 +289,9 @@ export class SyncController
       const manager = this.getManager(folder);
       if (!manager) continue;
       this.attach(manager);
-      const { entries, inSync } = await manager.checkLocalChanges(folderPaths);
+      const eventTimes = new Map(folderPaths.map((p) => [p, this.eventTimes.get(p) ?? now]));
+      for (const p of folderPaths) this.eventTimes.delete(p);
+      const { entries, inSync } = await manager.checkLocalChanges(folderPaths, eventTimes);
       for (const e of entries) {
         if (e.kind === "conflict" && this.entries.get(e.localPath)?.kind !== "conflict") {
           newConflicts.push(e);

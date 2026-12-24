@@ -24,6 +24,10 @@ export interface FileSyncState {
   listSig?: string; // "size|rawModifiedAt" in the directory listing
   localMtime?: number; // undefined = no local copy at that time
   localSize?: number;
+  // Content hash at that time (files up to MAX_CONTENT_COMPARE_BYTES): a
+  // file rewritten with identical content (formatter, git, a tool that
+  // touches it) is not a change.
+  localSha1?: string;
   // "Mark as synced" on a server-only file: don't list it again unless it
   // changes on the server.
   dismissed?: boolean;
@@ -71,16 +75,19 @@ interface LocalSnapshot {
 
 const MAX_CONTENT_COMPARE_BYTES = 10 * 1024 * 1024;
 
+// A disk event for a file with no local reference only counts if the file
+// was really written around that time (its mtime is recent).
+const RECENT_WRITE_MS = 10_000;
+
+function sha1OfFile(localPath: string, size: number): string | undefined {
+  return size <= MAX_CONTENT_COMPARE_BYTES
+    ? crypto.createHash("sha1").update(fs.readFileSync(localPath)).digest("hex")
+    : undefined;
+}
+
 function snapshotFile(localPath: string): LocalSnapshot {
   const stat = fs.statSync(localPath);
-  return {
-    mtimeMs: stat.mtimeMs,
-    size: stat.size,
-    sha1:
-      stat.size <= MAX_CONTENT_COMPARE_BYTES
-        ? crypto.createHash("sha1").update(fs.readFileSync(localPath)).digest("hex")
-        : undefined,
-  };
+  return { mtimeMs: stat.mtimeMs, size: stat.size, sha1: sha1OfFile(localPath, stat.size) };
 }
 
 // PASV, but the data connection always goes to the server we're already
@@ -295,8 +302,10 @@ export class FtpManager {
     remote: { remoteMtime?: number; listSig?: string; dismissed?: boolean }
   ) {
     let local: fs.Stats | undefined;
+    let localSha1: string | undefined;
     try {
       local = fs.statSync(localPath);
+      localSha1 = sha1OfFile(localPath, local.size);
     } catch {
       // no local copy
     }
@@ -304,7 +313,30 @@ export class FtpManager {
       ...remote,
       localMtime: local?.mtimeMs,
       localSize: local?.size,
+      localSha1,
     });
+  }
+
+  // Is the local file as it was at the last sync? Same mtime and size, or
+  // same content when only the mtime moved (then the new mtime becomes the
+  // reference, so the file isn't hashed again next time).
+  private localUnchangedSince(
+    localPath: string,
+    stat: fs.Stats,
+    remotePath: string,
+    state: FileSyncState
+  ): boolean {
+    if (state.localMtime === undefined) return false;
+    if (stat.mtimeMs === state.localMtime && stat.size === state.localSize) return true;
+    if (stat.size !== state.localSize || state.localSha1 === undefined) return false;
+    let same = false;
+    try {
+      same = sha1OfFile(localPath, stat.size) === state.localSha1;
+    } catch {
+      // unreadable right now: count it as changed
+    }
+    if (same) this.setState(remotePath, { ...state, localMtime: stat.mtimeMs });
+    return same;
   }
 
   private flushSyncStates() {
@@ -890,7 +922,7 @@ export class FtpManager {
 
     let localChanged = false;
     if (local && state.localMtime !== undefined) {
-      localChanged = local.mtimeMs !== state.localMtime || local.size !== state.localSize;
+      localChanged = !this.localUnchangedSince(localPath, local, remotePath, state);
     } else if (local && state.remoteMtime !== undefined) {
       // No local reference (state from 0.5.0, which only kept the remote
       // date, or a server-only file then): changed if edited after the
@@ -1010,7 +1042,7 @@ export class FtpManager {
         const localPath = path.join(root, ...rel.split("/"));
         try {
           const stat = await fs.promises.stat(localPath);
-          if (stat.mtimeMs !== state.localMtime || stat.size !== state.localSize) {
+          if (!this.localUnchangedSince(localPath, stat, remotePath, state)) {
             results.push({
               folder: this.workspaceFolder,
               localPath,
@@ -1055,7 +1087,8 @@ export class FtpManager {
   // an outdated local copy. Never throws: an unreachable server just
   // leaves the file as a local change.
   async checkLocalChanges(
-    localPaths: string[]
+    localPaths: string[],
+    eventTimes?: Map<string, number>
   ): Promise<{ entries: SyncEntry[]; inSync: string[] }> {
     const entries: SyncEntry[] = [];
     const inSync: string[] = [];
@@ -1076,14 +1109,17 @@ export class FtpManager {
 
       const remotePath = this.remotePathFor(relativePath);
       const state = this.getState(remotePath);
-      if (state && state.localMtime === local.mtimeMs && state.localSize === local.size) {
-        inSync.push(localPath); // e.g. written by our own download
+      if (state && this.localUnchangedSince(localPath, local, remotePath, state)) {
+        inSync.push(localPath); // e.g. written by our own download, or rewritten identically
         continue;
       }
 
-      const base = { folder: this.workspaceFolder, localPath, remotePath, relativePath };
-      if (!state || (state.remoteMtime === undefined && state.listSig === undefined)) {
-        entries.push({ ...base, kind: "local" });
+      // No local reference to compare with: only a real write counts. A
+      // disk event can also come from a tool touching the file without
+      // changing it; its mtime then stays in the past.
+      const noLocalReference = !state || state.localMtime === undefined;
+      const eventAt = eventTimes?.get(localPath);
+      if (noLocalReference && eventAt !== undefined && local.mtimeMs < eventAt - RECENT_WRITE_MS) {
         continue;
       }
 
@@ -1098,6 +1134,31 @@ export class FtpManager {
       }
       const listing = listings.get(dir);
       const remote = listing?.get(path.posix.basename(remotePath));
+      const base = { folder: this.workspaceFolder, localPath, remotePath, relativePath };
+      const remoteMissing = listing ? !remote : undefined;
+
+      // No local reference, but the server has the very same content: in
+      // sync — and from now on with a reference.
+      if (noLocalReference && remote && !remote.isDirectory && remote.size === local.size) {
+        try {
+          if (await this.remoteHasContent(remotePath, snapshotFile(localPath))) {
+            this.markInSync(localPath, remotePath, {
+              remoteMtime: await this.remoteMtimeOf(remotePath, remote),
+              listSig: listSig(remote),
+            });
+            inSync.push(localPath);
+            continue;
+          }
+        } catch {
+          // can't tell: fall through and list it
+        }
+      }
+
+      if (!state || (state.remoteMtime === undefined && state.listSig === undefined)) {
+        entries.push({ ...base, kind: "local", remoteMissing });
+        continue;
+      }
+
       let remoteChanged = false;
       if (remote && !remote.isDirectory) {
         try {
@@ -1106,11 +1167,7 @@ export class FtpManager {
           // can't tell: treat as a plain local change
         }
       }
-      entries.push({
-        ...base,
-        kind: remoteChanged ? "conflict" : "local",
-        remoteMissing: listing ? !remote : undefined,
-      });
+      entries.push({ ...base, kind: remoteChanged ? "conflict" : "local", remoteMissing });
     }
     return { entries, inSync };
   }
