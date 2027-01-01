@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.4
+
+- A "Sponsor" button (VS Code extension page) and a support link in the
+  README, pointing to Buy Me a Coffee.
+
 ## 0.6.3
 
 - FTP Sync view: fewer false "Changed locally" entries.

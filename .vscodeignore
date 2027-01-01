@@ -13,3 +13,4 @@ node_modules/**
 ftp-sync.json
 out/**
 !out/extension.js
+.github/**

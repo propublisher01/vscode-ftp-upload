@@ -1,5 +1,7 @@
 # FTP/FTPS Upload on Save
 
+[![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/propublisher)
+
 Automatic upload to an FTP/FTPS server on every file save. No remote editing — the model is "edit locally, push on save", similar to SFTP-Simple.
 
 ## Installation
@@ -121,3 +123,7 @@ The interface (commands, messages, settings) is available in **English** and **F
 ## Known limitations (v0.1)
 
 - One FTP connection per workspace folder, reused across uploads (no real connection pooling yet)
+
+## Support
+
+This extension is free and open source, maintained alongside my work at a small web agency. If it saves you time, you can [buy me a coffee](https://buymeacoffee.com/propublisher) ☕ — it helps me keep fixing bugs, keep dependencies secure, and build the features you ask for.

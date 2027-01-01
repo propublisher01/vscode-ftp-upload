@@ -2,7 +2,7 @@
   "name": "ftp-upload-on-save",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "publisher": "proPublisher",
   "license": "MIT",
   "engines": {
@@ -23,6 +23,9 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/propublisher01/vscode-ftp-upload.git"
+  },
+  "sponsor": {
+    "url": "https://buymeacoffee.com/propublisher"
   },
   "activationEvents": [
     "onStartupFinished"
